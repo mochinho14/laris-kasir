@@ -36,7 +36,8 @@ masuk keranjang). Satuan bertingkat per produk (pcs, pak, dus,
 renceng, tray) dengan harga dan barcode sendiri, stok selalu
 dihitung dalam satuan dasar. Diskon per barang, diskon nota,
 PPN opsional dari Setelan. Tahan dan lanjutkan transaksi.
-Bayar tunai (uang cepat dan kembalian), QRIS manual, transfer,
+Bayar tunai (uang cepat dan kembalian), QRIS dinamis (nominal
+terkunci, lihat bagian QRIS di bawah), transfer,
 debit, kasbon, atau gabungan beberapa cara bayar. Shortcut
 F1 cari, F2 kasir, F8 tahan, F9 bayar. Struk bisa dicetak
 (58/80 mm) atau dikirim sebagai teks WhatsApp.
@@ -75,7 +76,31 @@ pemisah titik koma supaya langsung rapi di Excel Indonesia.
 
 **Setelan** — nama toko, logo, alamat, telepon, WhatsApp,
 email, PPN, lebar struk, catatan kaki struk, opsi izinkan
-stok minus, pengguna dan PIN, backup dan pulihkan JSON.
+stok minus, QRIS statis untuk QRIS dinamis, pengguna dan
+PIN, backup dan pulihkan JSON.
+
+## QRIS dinamis
+
+Tempel string QRIS statis toko sekali di Setelan, tekan
+**Periksa QRIS**, pastikan nama merchant yang terbaca sudah
+cocok, lalu **Simpan QRIS**. Di HP yang mendukung pemindai
+QR bawaan browser, foto QRIS cetak juga bisa diunggah dan
+dibaca di perangkat. String QRIS hanya disimpan lokal dan
+ikut di dalam file backup, tidak dikirim ke server mana pun.
+
+Sesudah tersimpan, pembayaran QRIS di kasir menampilkan QR
+dengan nominal terkunci persis total transaksi. Pada bayar
+gabungan, nominal QR hanya porsi QRIS-nya. Pelanggan scan
+dari aplikasi pembayaran apa pun, lalu kasir memastikan
+dana masuk di notifikasi atau mutasi merchant sebelum
+menekan **Pembayaran diterima**.
+
+Penting: ini QRIS dinamis dari QRIS statis, bukan payment
+gateway. Laris tidak menerima pemberitahuan otomatis dari
+bank dan tidak bisa memastikan pembayaran lunas sendiri.
+Jangan hanya percaya tangkapan layar pelanggan, selalu cek
+mutasi. Bila QRIS statis belum disetel, pembayaran QRIS
+tetap bisa dicatat manual seperti sebelumnya.
 
 **Log Aktivitas** — siapa melakukan apa dan kapan di
 perangkat ini, bisa dicari. Maksimal 1.000 catatan terakhir.
@@ -101,8 +126,15 @@ atas. Isian uang otomatis berformat Rupiah.
 ## Batasan
 
 Satu perangkat, offline penuh. Tidak ada sinkronisasi
-antarperangkat, multi-cabang, QRIS otomatis (QRIS manual:
-pelanggan membayar ke QRIS toko, kasir menyelesaikan sesudah
-dana masuk), dan tidak ada server. Cetak struk memakai
+antarperangkat, multi-cabang, deteksi pembayaran QRIS
+otomatis (QR dinamis dibuat lokal dari QRIS statis, kasir
+memastikan dana masuk secara manual), dan tidak ada server. Cetak struk memakai
 dialog cetak browser, hasil di printer thermal 58/80 mm
 tergantung printer dan driver perangkat.
+
+## Pustaka pihak ketiga
+
+Gambar QR dibuat offline memakai qrcode-generator 1.4.4
+oleh Kazuhiko Arase, lisensi MIT, berkas `qrcode.js`.
+Logika konversi QRIS statis ke dinamis ditulis sendiri
+mengikuti format payload EMVCo.

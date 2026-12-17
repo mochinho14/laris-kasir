@@ -1,10 +1,11 @@
 // Laris service worker: simpan file aplikasi di cache supaya
 // aplikasi bisa dibuka dan dipakai tanpa internet (offline-first).
-const CACHE = 'laris-v6-material-1';
+const CACHE = 'laris-v7-qris-1';
 const FILES = [
   './',
   './index.html',
   './style.css',
+  './qrcode.js',
   './app.js',
   './manifest.json',
   './icon-192.png',

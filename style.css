@@ -328,3 +328,10 @@ html[data-theme="dark"] .toast{background:#efe9ff;color:#211d2e}
     border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-lg);padding:10px 12px}
   .cart-bar span{flex:1;line-height:1.25}
 }
+
+/* ---------- QRIS dinamis ---------- */
+.qris-box{display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center}
+.qris-svg{width:min(288px,82vw);height:auto;background:#fff;border:1px solid var(--line);
+  border-radius:16px;padding:0}
+.qris-nominal{font-size:28px;font-weight:700;line-height:1.2}
+.qris-box p{max-width:420px}

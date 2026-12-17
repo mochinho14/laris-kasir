@@ -52,6 +52,79 @@ function genNo(prefix,waktu,semuaNo){
   return p+String(max+1).padStart(4,'0');
 }
 
+// ---------- QRIS dinamis (EMVCo TLV, ditulis sendiri) ----------
+// QRIS statis diubah jadi dinamis: tag 01 dari 11 ke 12, nominal
+// disisipkan di tag 54, biaya/tip lama (55/56/57) dibuang, lalu
+// CRC16-CCITT dihitung ulang. Semua lokal, tanpa server.
+function crc16Qris(str){
+  let crc=0xFFFF;
+  for(let i=0;i<str.length;i++){
+    crc^=str.charCodeAt(i)<<8;
+    for(let j=0;j<8;j++)crc=(crc&0x8000)?((crc<<1)^0x1021):(crc<<1);
+    crc&=0xFFFF;
+  }
+  return crc.toString(16).toUpperCase().padStart(4,'0');
+}
+function parseTlvQris(str){
+  const tags=[];let i=0;
+  while(i<str.length){
+    if(i+4>str.length)throw new Error('Struktur QRIS terpotong di posisi '+i+'.');
+    const tag=str.slice(i,i+2),lenStr=str.slice(i+2,i+4);
+    if(!/^[0-9]{2}$/.test(tag)||!/^[0-9]{2}$/.test(lenStr))
+      throw new Error('Format tag QRIS tidak valid di posisi '+i+'.');
+    const len=parseInt(lenStr,10);
+    if(i+4+len>str.length)throw new Error('Isi tag '+tag+' melebihi panjang string QRIS.');
+    tags.push({tag,value:str.slice(i+4,i+4+len)});
+    i+=4+len;
+  }
+  return tags;
+}
+function parseQris(raw){
+  // Spasi di dalam nama merchant adalah bagian payload, jangan dibuang.
+  const str=String(raw||'').replace(/[\r\n\t]/g,'').trim();
+  if(!str)return {valid:false,error:'String QRIS kosong.'};
+  let tags;
+  try{tags=parseTlvQris(str)}catch(e){return {valid:false,error:e.message}}
+  const ambil=t=>{const x=tags.find(y=>y.tag===t);return x?x.value:''};
+  const crcTag=tags[tags.length-1];
+  if(!crcTag||crcTag.tag!=='63'||crcTag.value.length!==4)
+    return {valid:false,error:'QRIS tidak punya checksum (tag 63) yang benar.'};
+  if(crc16Qris(str.slice(0,-4))!==crcTag.value.toUpperCase())
+    return {valid:false,error:'Checksum QRIS tidak cocok. String mungkin terpotong atau salah salin.'};
+  if(ambil('00')!=='01')return {valid:false,error:'Ini bukan payload QRIS (tag 00 harus 01).'};
+  const method=ambil('01');
+  if(method!=='11'&&method!=='12')
+    return {valid:false,error:'Jenis QRIS tidak dikenal (tag 01 harus 11 statis atau 12 dinamis).'};
+  if(!tags.some(t=>{const n=parseInt(t.tag,10);return n>=26&&n<=51}))
+    return {valid:false,error:'Data merchant QRIS (tag 26-51) tidak ditemukan.'};
+  if(ambil('53')&&ambil('53')!=='360')
+    return {valid:false,error:'Mata uang QRIS bukan Rupiah (tag 53 harus 360).'};
+  if(ambil('58')&&ambil('58')!=='ID')
+    return {valid:false,error:'Kode negara QRIS bukan ID.'};
+  if(!ambil('59'))return {valid:false,error:'Nama merchant QRIS (tag 59) tidak ditemukan.'};
+  return {valid:true,str,tags,method:method==='11'?'statis':'dinamis',
+    merchantName:ambil('59'),merchantCity:ambil('60'),
+    amount:ambil('54')?parseInt(ambil('54'),10):null};
+}
+function buatQrisDinamis(raw,nominal){
+  if(!Number.isInteger(nominal)||nominal<=0)
+    throw new Error('Nominal QRIS harus bilangan bulat rupiah di atas 0.');
+  const info=parseQris(raw);
+  if(!info.valid)throw new Error(info.error);
+  const nominalStr=String(nominal);
+  const hasil=[];let nominalMasuk=false;
+  for(const t of info.tags){
+    if(['54','55','56','57','63'].includes(t.tag))continue;
+    if(!nominalMasuk&&parseInt(t.tag,10)>54){
+      hasil.push({tag:'54',value:nominalStr});nominalMasuk=true;
+    }
+    hasil.push(t.tag==='01'?{tag:'01',value:'12'}:t);
+  }
+  if(!nominalMasuk)hasil.push({tag:'54',value:nominalStr});
+  const payload=hasil.map(t=>t.tag+String(t.value.length).padStart(2,'0')+t.value).join('')+'6304';
+  return payload+crc16Qris(payload);
+}
+
 // ---------- skema dan seed ----------
 const KEY='laris-db-v3', KEY_LAMA='laris-db-v2';
 const PERAN={
@@ -68,7 +141,8 @@ function penggunaBawaan(){
 }
 function setelanBawaan(namaToko){
   return {namaToko:namaToko||'Toko Demo Laris',alamat:'',telepon:'',wa:'',email:'',logo:'',
-    ppn:0,lebarStruk:58,catatanStruk:'Terima kasih sudah berbelanja',izinkanMinus:false,tema:'terang'};
+    ppn:0,lebarStruk:58,catatanStruk:'Terima kasih sudah berbelanja',izinkanMinus:false,tema:'terang',
+    qrisStatis:''};
 }
 function seed(){
   const P=(nama,sku,kategori,hargaJual,hargaModal,stok,satuanLain)=>({
@@ -731,10 +805,20 @@ function renderBayar(){
       '</div>').join('')+'</div>'+
       '<button class="btn small outline" id="btnSplitTambah" style="margin-top:12px">Tambah cara bayar</button>'+
       '<p class="'+(terbayar===h.total?'pos':'neg')+' strong" style="margin-top:12px">Terbayar '+rp(terbayar)+' dari '+rp(h.total)+
-      (terbayar!==h.total?' · selisih '+rp(Math.abs(h.total-terbayar)):'')+'</p>';
+      (terbayar!==h.total?' · selisih '+rp(Math.abs(h.total-terbayar)):'')+'</p>'+
+      (DB.settings.qrisStatis&&bayarState.split.some(s=>s.metode==='QRIS'&&s.jumlah>0)
+        ?'<p class="small muted" style="margin-top:8px">Porsi QRIS akan ditampilkan sebagai QR dinamis sebesar '+
+          rp(bayarState.split.filter(s=>s.metode==='QRIS').reduce((a,s)=>a+s.jumlah,0))+
+          ', bukan total nota.</p>':'');
   }else{
+    const qrisInfo=bayarState.metode==='QRIS'&&DB.settings.qrisStatis
+      ?parseQris(DB.settings.qrisStatis):null;
     isi='<p class="alert info">'+(bayarState.metode==='QRIS'
-      ?'Tampilkan QRIS toko, pelanggan membayar '+rp(h.total)+', lalu selesaikan sesudah dana masuk. QRIS di sini manual, bukan otomatis.'
+      ?(qrisInfo&&qrisInfo.valid
+        ?'QRIS dinamis '+esc(qrisInfo.merchantName)+' akan ditampilkan sebesar '+rp(h.total)+
+          ' dengan nominal terkunci. Pelanggan tinggal scan, kasir memastikan dana masuk sebelum menyelesaikan.'
+        :'QRIS statis belum disetel, jadi pembayaran dicatat manual. Tampilkan QRIS toko, pelanggan membayar '+
+          rp(h.total)+', lalu selesaikan sesudah dana masuk. Isi QRIS statis sekali di Setelan supaya nominal terkunci otomatis.')
       :'Pelanggan membayar '+rp(h.total)+' lewat '+bayarState.metode.toLowerCase()+'.')+'</p>'+
       '<div class="field" style="margin-top:12px"><label for="referensiBayar">Referensi (opsional)</label>'+
       '<input id="referensiBayar" value="'+esc(bayarState.referensi)+'" placeholder="No. referensi atau catatan"></div>';
@@ -775,7 +859,7 @@ function simpanInputBayar(){
     bayarState.split[Number(inp.dataset.splitJumlah)].jumlah=parseUang(inp.value);
   });
 }
-function selesaikanTransaksi(){
+function selesaikanTransaksi(qrisDiterima){
   const h=hitungKeranjang(kasirState.cart,kasirState.diskonNota,DB.settings.ppn);
   const pel=kasirState.pelangganId?pelangganById(kasirState.pelangganId):null;
   const butuh=kebutuhanStok(kasirState.cart);
@@ -808,6 +892,11 @@ function selesaikanTransaksi(){
   }else{
     pembayaran=[{metode:bayarState.metode,jumlah:h.total,referensi:bayarState.referensi}];
   }
+  // QRIS dinamis: tampilkan QR dulu, transaksi baru dicatat sesudah
+  // kasir memastikan dana masuk. Nominal hanya porsi QRIS.
+  const porsiQris=pembayaran.filter(p=>p.metode==='QRIS').reduce((s,p)=>s+p.jumlah,0);
+  const qrisDinamis=porsiQris>0&&DB.settings.qrisStatis&&parseQris(DB.settings.qrisStatis).valid;
+  if(qrisDinamis&&!qrisDiterima){tampilQrisDinamis(porsiQris);return}
   const waktu=nowLocal();
   const sh=shiftTerbuka();
   const trx={id:uid(),no:genNo('TRX',waktu,DB.transaksi.map(t=>t.no)),waktu,
@@ -831,9 +920,41 @@ function selesaikanTransaksi(){
   }
   DB.transaksi.unshift(trx);
   catatLog('Penjualan',trx.no+' · '+rp(trx.total)+' · '+pembayaran.map(p=>p.metode).join(' + '));
+  if(qrisDinamis)catatLog('Pembayaran QRIS dinamis',trx.no+' · '+rp(porsiQris)+' · dikonfirmasi kasir');
   kasirState.cart=[];kasirState.diskonNota=0;kasirState.pelangganId='';
   save();renderShell();render();
   tampilStruk(trx);
+}
+function svgQr(payload){
+  // qrcode-generator (MIT) dimuat dari qrcode.js, jalan offline.
+  let qr=null;
+  for(const level of ['M','L']){
+    try{qr=qrcode(0,level);qr.addData(payload);qr.make();break}
+    catch(e){qr=null}
+  }
+  if(!qr)return '<p class="alert bad">QR gagal dibuat. Periksa QRIS statis di Setelan.</p>';
+  const n=qr.getModuleCount(),quiet=4,size=n+quiet*2;
+  let d='';
+  for(let r=0;r<n;r++)for(let c=0;c<n;c++)
+    if(qr.isDark(r,c))d+='M'+(c+quiet)+' '+(r+quiet)+'h1v1h-1z';
+  return '<svg class="qris-svg" viewBox="0 0 '+size+' '+size+'" role="img" '+
+    'aria-label="Kode QRIS dinamis"><rect width="'+size+'" height="'+size+'" fill="#fff"/>'+
+    '<path d="'+d+'" fill="#111"/></svg>';
+}
+function tampilQrisDinamis(nominal){
+  const info=parseQris(DB.settings.qrisStatis);
+  let payload='';
+  try{payload=buatQrisDinamis(DB.settings.qrisStatis,nominal)}
+  catch(e){toast(e.message);return}
+  bukaModal(modalHead('Bayar QRIS '+rp(nominal),
+    esc(info.merchantName)+(info.merchantCity?' · '+esc(info.merchantCity):''))+
+    '<div class="qris-box">'+svgQr(payload)+
+    '<p class="qris-nominal num">'+rp(nominal)+'</p>'+
+    '<p class="small muted">Nominal sudah terkunci di QR ini. Pelanggan scan dari aplikasi pembayaran apa pun, lalu kasir memastikan dana benar-benar masuk di notifikasi atau mutasi merchant sebelum menekan tombol di bawah. Jangan hanya percaya tangkapan layar pelanggan.</p></div>'+
+    '<div class="modal-foot"><button class="btn outline" id="btnQrisBatal">Batal</button>'+
+    '<button class="btn primary" id="btnQrisDiterima">Pembayaran diterima</button></div>');
+  document.getElementById('btnQrisBatal').addEventListener('click',renderBayar);
+  document.getElementById('btnQrisDiterima').addEventListener('click',()=>selesaikanTransaksi(true));
 }
 function teksStruk(t){
   const s=DB.settings;
@@ -1569,10 +1690,12 @@ function unduhCsv(nama,baris){
 }
 
 // ---------- setelan ----------
+let qrisDraft=null;
 function renderSetelan(el){
   const s=DB.settings;
   const ukuran=Math.round(JSON.stringify(DB).length/1024);
-  el.innerHTML='<div class="section-head"><div><h2>Setelan</h2><p>Brand toko, pajak, pengguna, dan cadangan data.</p></div></div>'+
+  const qrisInfo=s.qrisStatis?parseQris(s.qrisStatis):null;
+  el.innerHTML='<div class="section-head"><div><h2>Setelan</h2><p>Brand toko, QRIS, pajak, pengguna, dan cadangan data.</p></div></div>'+
   '<div class="grid cols2">'+
   '<section class="card"><h2>Toko dan brand</h2>'+
   '<form id="formToko" style="margin-top:14px"><div class="form-grid">'+
@@ -1589,6 +1712,30 @@ function renderSetelan(el){
   '<div class="switch-row"><span><strong>Izinkan jual walau stok habis</strong><br><small>Stok boleh minus. Matikan bila stok harus selalu cukup.</small></span>'+
   '<input type="checkbox" name="izinkanMinus" '+(s.izinkanMinus?'checked':'')+' aria-label="Izinkan stok minus"></div>'+
   '<button class="btn primary block" style="margin-top:12px">Simpan setelan toko</button></form></section>'+
+
+  '<section class="card"><h2>QRIS dinamis</h2>'+
+  '<p class="small muted" style="margin:6px 0 12px">Tempel QRIS statis toko sekali di sini. Sesudah itu kasir menampilkan QR dengan nominal terkunci sesuai transaksi. String QRIS hanya disimpan di perangkat ini, tidak dikirim ke server mana pun.</p>'+
+  (qrisInfo&&qrisInfo.valid
+    ?'<p class="alert info"><strong>'+esc(qrisInfo.merchantName)+'</strong>'+
+      (qrisInfo.merchantCity?' · '+esc(qrisInfo.merchantCity):'')+
+      '<br><span class="badge ok">QRIS statis tersimpan</span></p>'
+    :qrisInfo
+      ?'<p class="alert bad">QRIS tersimpan tidak valid: '+esc(qrisInfo.error)+' Ganti dengan string yang benar.</p>'
+      :'<p class="alert warn">QRIS statis belum disetel. Pembayaran QRIS di kasir masih dicatat manual.</p>')+
+  '<div class="field" style="margin-top:14px"><label for="qrisInput">String QRIS statis</label>'+
+  '<textarea id="qrisInput" rows="4" spellcheck="false" placeholder="Tempel string QRIS statis toko, biasanya diawali 000201010211"></textarea>'+
+  '<span class="hint">Ambil dari aplikasi merchant atau hasil pindai QRIS cetak toko. Periksa dulu, nama merchant harus cocok sebelum disimpan.</span></div>'+
+  '<div class="field" style="margin-top:12px"><label for="qrisFoto">Atau unggah foto QRIS</label>'+
+  '<input id="qrisFoto" type="file" accept="image/*">'+
+  '<span class="hint">Foto dibaca di browser ini bila perangkat mendukung pemindai QR bawaan. Bila tidak terbaca, tempel string-nya.</span></div>'+
+  '<div id="qrisPreview" style="margin-top:12px"></div>'+
+  '<div class="grid" style="gap:10px;margin-top:12px">'+
+    '<button class="btn tonal block" id="btnQrisPeriksa">Periksa QRIS</button>'+
+    '<button class="btn primary block" id="btnQrisSimpan" disabled>Simpan QRIS</button>'+
+    (s.qrisStatis?'<button class="btn danger block" id="btnQrisHapus">Hapus QRIS tersimpan</button>':'')+
+  '</div>'+
+  '<p class="small muted" style="margin-top:12px">Konfirmasi pembayaran tetap manual: kasir memastikan dana masuk di notifikasi atau mutasi merchant. Laris tidak menerima pemberitahuan otomatis dari bank.</p>'+
+  '</section>'+
 
   '<section class="card"><h2>Pengguna dan peran lokal</h2>'+
   '<p class="small muted" style="margin:6px 0 14px">PIN dan peran hanya membatasi menu di perangkat ini. Ini bukan akun server dan tidak menyinkronkan data antarperangkat.</p>'+
@@ -1622,6 +1769,59 @@ function renderSetelan(el){
       reader.onerror=()=>toast('Logo gagal dibaca.');
       reader.readAsDataURL(file);
     }else simpan();
+  });
+  const qrisInput=el.querySelector('#qrisInput');
+  const qrisPreview=el.querySelector('#qrisPreview');
+  const btnQrisSimpan=el.querySelector('#btnQrisSimpan');
+  const periksaQris=()=>{
+    const info=parseQris(qrisInput.value);
+    if(!info.valid){
+      qrisDraft=null;btnQrisSimpan.disabled=true;
+      qrisPreview.innerHTML='<p class="alert bad">'+esc(info.error)+'</p>';
+      return false;
+    }
+    qrisDraft={str:info.str,info};btnQrisSimpan.disabled=false;
+    qrisPreview.innerHTML='<p class="alert info">Merchant: <strong>'+esc(info.merchantName)+'</strong>'+
+      (info.merchantCity?' · '+esc(info.merchantCity):'')+
+      '<br>Jenis: QRIS '+info.method+'. Bila nama merchant sudah cocok, tekan Simpan QRIS.</p>';
+    return true;
+  };
+  qrisInput.addEventListener('input',()=>{qrisDraft=null;btnQrisSimpan.disabled=true});
+  el.querySelector('#btnQrisPeriksa').addEventListener('click',periksaQris);
+  btnQrisSimpan.addEventListener('click',()=>{
+    if(!qrisDraft&&!periksaQris())return;
+    const mengganti=!!DB.settings.qrisStatis;
+    DB.settings.qrisStatis=qrisDraft.str;
+    catatLog(mengganti?'Ganti QRIS statis':'Setel QRIS statis',
+      qrisDraft.info.merchantName+(qrisDraft.info.merchantCity?' · '+qrisDraft.info.merchantCity:''));
+    qrisDraft=null;save();render();
+    toast('QRIS statis tersimpan untuk '+qrisInfoNama()+'.');
+    function qrisInfoNama(){return parseQris(DB.settings.qrisStatis).merchantName}
+  });
+  const btnQrisHapus=el.querySelector('#btnQrisHapus');
+  if(btnQrisHapus)btnQrisHapus.addEventListener('click',()=>{
+    if(!confirm('Hapus QRIS statis tersimpan? Kasir kembali ke pencatatan QRIS manual.'))return;
+    const lama=parseQris(DB.settings.qrisStatis);
+    DB.settings.qrisStatis='';qrisDraft=null;
+    catatLog('Hapus QRIS statis',lama.valid?lama.merchantName:'QRIS tidak valid');
+    save();render();toast('QRIS statis dihapus.');
+  });
+  el.querySelector('#qrisFoto').addEventListener('change',async e=>{
+    const file=e.target.files[0];if(!file)return;
+    if(!('BarcodeDetector' in window)){
+      qrisPreview.innerHTML='<p class="alert warn">Browser ini belum mendukung pembacaan QR dari foto. Tempel string QRIS statisnya di kotak di atas.</p>';
+      return;
+    }
+    try{
+      const bitmap=await createImageBitmap(file);
+      const detector=new BarcodeDetector({formats:['qr_code']});
+      const hasil=await detector.detect(bitmap);
+      if(!hasil.length||!hasil[0].rawValue)throw new Error('kosong');
+      qrisInput.value=hasil[0].rawValue;
+      periksaQris();
+    }catch(err){
+      qrisPreview.innerHTML='<p class="alert warn">QR di foto tidak terbaca. Coba foto yang lebih jelas dan lurus, atau tempel string QRIS statisnya.</p>';
+    }
   });
   el.querySelector('#btnUserBaru').addEventListener('click',()=>formPengguna(null));
   el.querySelectorAll('[data-ubah-user]').forEach(b=>b.addEventListener('click',()=>{
@@ -1737,5 +1937,6 @@ function init(){
 }
 if(isBrowser)init();
 if(typeof module!=='undefined'&&module.exports){
-  module.exports={hitungKeranjang,totalPecahan,cekLimitKasbon,hitungLaci,migrasiV2,genNo,PECAHAN};
+  module.exports={hitungKeranjang,totalPecahan,cekLimitKasbon,hitungLaci,migrasiV2,genNo,PECAHAN,
+    crc16Qris,parseTlvQris,parseQris,buatQrisDinamis};
 }

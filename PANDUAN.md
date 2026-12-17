@@ -7,6 +7,7 @@
 | `index.html` | Kerangka halaman |
 | `style.css` | Gaya Material terang dan gelap |
 | `app.js` | Seluruh logika: kasir, stok, kasbon, shift, laporan, data |
+| `qrcode.js` | Pustaka gambar QR (qrcode-generator, MIT) untuk QRIS dinamis offline |
 | `manifest.json` | Identitas aplikasi untuk dipasang di HP (PWA) |
 | `sw.js` | Service worker supaya aplikasi jalan offline |
 | `icon-192.png`, `icon-512.png` | Ikon aplikasi di layar utama |
@@ -38,7 +39,10 @@ lama di alamat yang sama dimigrasi otomatis ke v3.
 3. Periksa **Produk**. Data contoh boleh diubah atau dihapus.
    Tambahkan satuan lain bila jual per dus/pak/renceng.
 4. Atur limit kasbon pelanggan di menu **Pelanggan**.
-5. Unduh backup JSON dari Setelan sebagai titik awal.
+5. Bila toko menerima QRIS, buka **Setelan**, tempel string
+   QRIS statis toko (atau unggah fotonya), tekan **Periksa
+   QRIS**, pastikan nama merchant cocok, lalu **Simpan QRIS**.
+6. Unduh backup JSON dari Setelan sebagai titik awal.
 
 ## Alur harian
 
@@ -48,8 +52,13 @@ lama di alamat yang sama dimigrasi otomatis ke v3.
    pada kartu produk, atur jumlah, satuan, dan diskon per
    barang bila ada. Isi diskon nota bila ada.
 3. **Bayar**: pilih Tunai, QRIS, Transfer, Debit, Kasbon,
-   atau Gabungan. Tunai menampilkan kembalian. Kasbon hanya
-   untuk pelanggan terdaftar dan ditolak bila melewati limit.
+   atau Gabungan. Tunai menampilkan kembalian. QRIS
+   menampilkan QR dinamis dengan nominal terkunci bila QRIS
+   statis sudah disetel; pada bayar gabungan nominalnya
+   hanya porsi QRIS. Pastikan dana masuk di notifikasi atau
+   mutasi merchant, baru tekan **Pembayaran diterima**.
+   Kasbon hanya untuk pelanggan terdaftar dan ditolak bila
+   melewati limit.
 4. **Pelanggan berikutnya menunggu?** Ketuk Tahan. Lanjutkan
    lagi dari tombol Ditahan di Kasir.
 5. **Barang datang**: catat di Stok, tab Stok masuk. Harga
@@ -84,7 +93,12 @@ lama di alamat yang sama dimigrasi otomatis ke v3.
   kasbon pelanggan. Hanya Pemilik dan Admin yang bisa.
 - Peran dan PIN hanya mengunci menu di perangkat ini, bukan
   keamanan server. Jangan bagikan PIN Pemilik ke kasir.
-- QRIS bersifat manual. Selesaikan transaksi sesudah dana
-  benar-benar masuk.
+- QRIS dinamis dibuat lokal dari QRIS statis toko, tanpa
+  server dan tanpa biaya tambahan. Konfirmasinya tetap
+  manual: Laris tidak menerima pemberitahuan otomatis dari
+  bank, jadi selalu cek mutasi dan jangan hanya percaya
+  tangkapan layar pelanggan. String QRIS tersimpan lokal
+  dan ikut file backup, jaga file backup seperti data toko
+  lainnya.
 - Logo toko maksimal 300 KB supaya penyimpanan browser
   tidak cepat penuh.
